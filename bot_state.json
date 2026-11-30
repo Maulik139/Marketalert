@@ -1,18 +1,18 @@
 {
   "date": "2026-11-30",
   "live_sent": true,
-  "last_run_ts": 1796028627.667576,
+  "last_run_ts": 1796028747.3254569,
   "active_trades": {},
   "prev_oi": {
     "NIFTY": {
       "atm": 25950,
-      "ce_tot": 53710410.0,
-      "pe_tot": 57283330.0
+      "ce_tot": 53869270.0,
+      "pe_tot": 58153030.0
     },
     "SENSEX": {
-      "atm": 84600,
-      "ce_tot": 1854080.0,
-      "pe_tot": 1645320.0
+      "atm": 84500,
+      "ce_tot": 1839680.0,
+      "pe_tot": 1906200.0
     }
   }
 }
