@@ -1,29 +1,18 @@
 {
-  "date": "2026-11-27",
+  "date": "2026-11-30",
   "live_sent": true,
-  "last_run_ts": 1795773255.95046,
-  "active_trades": {
-    "NIFTY": {
-      "side": "PUT",
-      "strike": "25650 PE",
-      "strike_num": 25650,
-      "entry_spot": 25638.05,
-      "target_spot": 25518.0,
-      "sl_spot": 25698.0,
-      "trail_level": 0,
-      "opened_at": 1795771095.1623552
-    }
-  },
+  "last_run_ts": 1796010255.553608,
+  "active_trades": {},
   "prev_oi": {
     "NIFTY": {
-      "atm": 25600,
-      "ce_tot": 22864725.0,
-      "pe_tot": 26042705.0
+      "atm": 25800,
+      "ce_tot": 44798390.0,
+      "pe_tot": 14784575.0
     },
     "SENSEX": {
-      "atm": 83300,
-      "ce_tot": 621120.0,
-      "pe_tot": 568680.0
+      "atm": 84000,
+      "ce_tot": 1757100.0,
+      "pe_tot": 649240.0
     }
   }
 }
