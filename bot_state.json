@@ -1,7 +1,7 @@
 {
   "date": "2026-12-01",
   "live_sent": true,
-  "last_run_ts": 1796099654.460179,
+  "last_run_ts": 1796099776.454258,
   "active_trades": {
     "NIFTY": {
       "side": "CALL",
@@ -12,28 +12,18 @@
       "sl_spot": 25892.3,
       "trail_level": 0,
       "opened_at": 1796097024.7070303
-    },
-    "SENSEX": {
-      "side": "CALL",
-      "strike": "84600 CE",
-      "strike_num": 84600,
-      "entry_spot": 84560.69,
-      "target_spot": 85079.8,
-      "sl_spot": 84560.7,
-      "trail_level": 1,
-      "opened_at": 1796097024.7070303
     }
   },
   "prev_oi": {
     "NIFTY": {
       "atm": 25950,
-      "ce_tot": 72407010.0,
-      "pe_tot": 85567300.0
+      "ce_tot": 73943675.0,
+      "pe_tot": 85964970.0
     },
     "SENSEX": {
-      "atm": 84600,
-      "ce_tot": 2217120.0,
-      "pe_tot": 2320240.0
+      "atm": 84500,
+      "ce_tot": 1943220.0,
+      "pe_tot": 2440000.0
     }
   }
 }
