@@ -1,7 +1,7 @@
 {
   "date": "2026-12-01",
   "live_sent": true,
-  "last_run_ts": 1796108295.4738827,
+  "last_run_ts": 1796108435.660315,
   "active_trades": {
     "NIFTY": {
       "side": "CALL",
@@ -27,13 +27,13 @@
   "prev_oi": {
     "NIFTY": {
       "atm": 26000,
-      "ce_tot": 105917825.0,
-      "pe_tot": 80996110.0
+      "ce_tot": 107814915.0,
+      "pe_tot": 81082950.0
     },
     "SENSEX": {
       "atm": 84700,
-      "ce_tot": 2959640.0,
-      "pe_tot": 2112860.0
+      "ce_tot": 3055940.0,
+      "pe_tot": 2187060.0
     }
   }
 }
