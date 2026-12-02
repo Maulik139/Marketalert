@@ -58,14 +58,14 @@ def load_state():
         "live_sent": False,
         "last_run_ts": 0,
         "active_trades": {},
-        "prev_oi": {}
+        "strike_oi": {}
     }
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r") as f:
                 data = json.load(f)
             if isinstance(data, dict) and data.get("date") == today_str:
-                for k in ["active_trades", "prev_oi"]:
+                for k in ["active_trades", "strike_oi"]:
                     if not isinstance(data.get(k), dict):
                         data[k] = {}
                 data["active_trades"] = {
@@ -127,15 +127,15 @@ def get_nearest_expiry(scrips, name):
         return None, None
     return sorted(expiries, key=lambda x: x[0])[0]
 
-def analyze_index(obj, scrips, key, cfg, vix, prev_oi_store):
+def analyze_index(obj, scrips, key, cfg, vix, strike_oi_store):
     spot = get_spot(obj, cfg)
     step = cfg["step"]
     atm = round(spot / step) * step
     exp_dt, exp_str = get_nearest_expiry(scrips, key)
     if not exp_dt:
-        return {"spot": spot, "signal": None, "heavy_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
+        return {"spot": spot, "signal": None, "fresh_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
 
-    strikes = [atm + i * step for i in range(-2, 3)]
+    strikes = [atm + i * step for i in range(-3, 4)]
     target_tokens = {}
     for s in scrips:
         if s.get("name") == key and s.get("expiry") == exp_str and s.get("instrumenttype") == "OPTIDX":
@@ -150,7 +150,7 @@ def analyze_index(obj, scrips, key, cfg, vix, prev_oi_store):
                     target_tokens[s["token"]] = {"strike": st, "type": otype, "symbol": sym}
 
     if not target_tokens:
-        return {"spot": spot, "signal": None, "heavy_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
+        return {"spot": spot, "signal": None, "fresh_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
 
     tokens_list = list(target_tokens.keys())
     try:
@@ -158,12 +158,18 @@ def analyze_index(obj, scrips, key, cfg, vix, prev_oi_store):
         fetched = mkt.get("data", {}).get("fetched", [])
     except Exception as e:
         print(f"MarketData error {key}:", e)
-        return {"spot": spot, "signal": None, "heavy_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
+        return {"spot": spot, "signal": None, "fresh_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
+
+    prev_map = strike_oi_store.setdefault(key, {})
+    new_map = {}
 
     ce_oi_tot = 0.0
     pe_oi_tot = 0.0
-    ce_oi_chg_api = 0.0
-    pe_oi_chg_api = 0.0
+    fresh_ce_delta_oi = 0.0
+    fresh_pe_delta_oi = 0.0
+    api_ce_chg = 0.0
+    api_pe_chg = 0.0
+    has_prev = False
 
     for item in fetched:
         tok = str(item.get("symbolToken"))
@@ -171,28 +177,37 @@ def analyze_index(obj, scrips, key, cfg, vix, prev_oi_store):
         if not info:
             continue
         oi = float(item.get("opnInterest", 0) or 0)
-        chg = float(item.get("netChangeOpnInterest", 0) or 0)
+        day_chg = float(item.get("netChangeOpnInterest", 0) or 0)
+        new_map[tok] = oi
+
+        if tok in prev_map:
+            has_prev = True
+            diff = oi - float(prev_map[tok])
+        else:
+            diff = 0.0
 
         if info["type"] == "CE":
             ce_oi_tot += oi
-            ce_oi_chg_api += chg
+            fresh_ce_delta_oi += diff
+            api_ce_chg += day_chg
         else:
             pe_oi_tot += oi
-            pe_oi_chg_api += chg
+            fresh_pe_delta_oi += diff
+            api_pe_chg += day_chg
+
+    strike_oi_store[key] = new_map
 
     total_oi = ce_oi_tot + pe_oi_tot
     if total_oi <= 0:
-        return {"spot": spot, "signal": None, "heavy_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
+        return {"spot": spot, "signal": None, "fresh_reversal_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
 
-    prev = prev_oi_store.get(key, {})
-    if ce_oi_chg_api == 0 and pe_oi_chg_api == 0 and prev.get("atm") == atm:
-        ce_oi_chg = ce_oi_tot - float(prev.get("ce_tot", ce_oi_tot))
-        pe_oi_chg = pe_oi_tot - float(prev.get("pe_tot", pe_oi_tot))
+    # Use true 3-minute incremental OI change once previous snapshot exists; fallback to API day-change only on very first tick
+    if has_prev:
+        ce_chg = fresh_ce_delta_oi
+        pe_chg = fresh_pe_delta_oi
     else:
-        ce_oi_chg = ce_oi_chg_api
-        pe_oi_chg = pe_oi_chg_api
-
-    prev_oi_store[key] = {"atm": atm, "ce_tot": ce_oi_tot, "pe_tot": pe_oi_tot}
+        ce_chg = api_ce_chg
+        pe_chg = api_pe_chg
 
     pcr = pe_oi_tot / ce_oi_tot if ce_oi_tot > 0 else 1.0
     days_left = max((exp_dt - ist_now().date()).days, 0) + 0.5
@@ -204,40 +219,43 @@ def analyze_index(obj, scrips, key, cfg, vix, prev_oi_store):
     ce_delta = abs(ce_delta_raw)
     pe_delta = abs(pe_delta_raw)
 
-    bullish_oi_net = pe_oi_chg - ce_oi_chg
-    bearish_oi_net = ce_oi_chg - pe_oi_chg
-    bullish_pct = (bullish_oi_net / total_oi) * 100.0
-    bearish_pct = (bearish_oi_net / total_oi) * 100.0
+    bullish_fresh_net = pe_chg - ce_chg
+    bearish_fresh_net = ce_chg - pe_chg
+    bullish_pct = (bullish_fresh_net / total_oi) * 100.0
+    bearish_pct = (bearish_fresh_net / total_oi) * 100.0
 
     signal = None
-    heavy_reversal_to = "NEUTRAL"
+    fresh_reversal_to = "NEUTRAL"
     reason = ""
     strike_1 = atm
     strike_2 = atm
 
-    # Live Pure OI Shift for Reversal (>= 2.5% opposite Net OI flow)
-    if bullish_pct >= 2.5 and pe_oi_chg > ce_oi_chg:
-        heavy_reversal_to = "CALL"
-    elif bearish_pct >= 2.5 and ce_oi_chg > pe_oi_chg:
-        heavy_reversal_to = "PUT"
+    # True 3-min Fresh OI Shift for immediate Reversal Exit (>= 0.8% fresh opposite OI shift)
+    if has_prev:
+        if bullish_pct >= 0.8 and pe_chg > ce_chg:
+            fresh_reversal_to = "CALL"
+        elif bearish_pct >= 0.8 and ce_chg > pe_chg:
+            fresh_reversal_to = "PUT"
 
-    # 100% Live Pure OI Flow + Greeks Entry (No stale yesterday PCR blocking rallies/crashes)
-    if bullish_pct >= 2.2 and pe_oi_chg > ce_oi_chg and (pe_oi_chg > 0 or ce_oi_chg < 0) and ce_delta >= 0.49:
+    # Entry: Strong Fresh 3-min OI Impulse (>= 1.2% if has_prev, else >= 2.5% on first tick) + Delta >= 0.49
+    thresh = 1.2 if has_prev else 2.5
+
+    if bullish_pct >= thresh and pe_chg > ce_chg and (pe_chg > 0 or ce_chg < 0) and ce_delta >= 0.49:
         signal = "CALL"
         strike_1 = atm
         strike_2 = atm - step
-        reason = f"Live Bullish OI Flow (+{round(bullish_pct, 1)}% Net PE Writing/CE Unwinding, PCR {round(pcr, 2)}) & Delta {round(ce_delta, 2)}."
+        reason = f"Fresh 3m Bullish OI (+{round(bullish_pct, 2)}% PE Writing/CE Unwinding, PCR {round(pcr, 2)}) & Delta {round(ce_delta, 2)}."
 
-    elif bearish_pct >= 2.2 and ce_oi_chg > pe_oi_chg and (ce_oi_chg > 0 or pe_oi_chg < 0) and pe_delta >= 0.49:
+    elif bearish_pct >= thresh and ce_chg > pe_chg and (ce_chg > 0 or pe_chg < 0) and pe_delta >= 0.49:
         signal = "PUT"
         strike_1 = atm
         strike_2 = atm + step
-        reason = f"Live Bearish OI Flow (+{round(bearish_pct, 1)}% Net CE Writing/PE Unwinding, PCR {round(pcr, 2)}) & Delta {round(pe_delta, 2)}."
+        reason = f"Fresh 3m Bearish OI (+{round(bearish_pct, 2)}% CE Writing/PE Unwinding, PCR {round(pcr, 2)}) & Delta {round(pe_delta, 2)}."
 
     return {
         "spot": spot,
         "signal": signal,
-        "heavy_reversal_to": heavy_reversal_to,
+        "fresh_reversal_to": fresh_reversal_to,
         "t_years": t_years,
         "iv": iv,
         "strike_1": strike_1,
@@ -271,16 +289,16 @@ def main():
         vix = 14.0
 
     scrips = get_scrip_master()
-    prev_oi_store = state.setdefault("prev_oi", {})
+    strike_oi_store = state.setdefault("strike_oi", {})
 
     results = {}
     for key, cfg in INDICES.items():
-        results[key] = analyze_index(obj, scrips, key, cfg, vix, prev_oi_store)
+        results[key] = analyze_index(obj, scrips, key, cfg, vix, strike_oi_store)
 
     if not state.get("live_sent"):
         n_spot = round(results["NIFTY"]["spot"], 2)
         s_spot = round(results["SENSEX"]["spot"], 2)
-        send_tg(f"🟢 BOT LIVE (Live OI Flow+Greeks) | NIFTY: {n_spot} | SENSEX: {s_spot}")
+        send_tg(f"🟢 BOT LIVE (Fresh 3m OI+Greeks) | NIFTY: {n_spot} | SENSEX: {s_spot}")
         state["live_sent"] = True
 
     active = state.setdefault("active_trades", {})
@@ -322,11 +340,11 @@ def main():
                 )
             closed = True
 
-        elif res["heavy_reversal_to"] != "NEUTRAL" and res["heavy_reversal_to"] != side and live_delta < 0.38:
+        elif res["fresh_reversal_to"] != "NEUTRAL" and res["fresh_reversal_to"] != side and live_delta < 0.42:
             send_tg(
-                f"⚠️ TREND REVERSAL EXIT — {cfg['name']} {side}\n"
+                f"⚠️ FRESH OI REVERSAL EXIT — {cfg['name']} {side}\n"
                 f"Strike: {tr['strike']} | Spot: {round(spot, 2)} ({'+' if pts >= 0 else ''}{pts} pts)\n"
-                f"📉 Live OI & Delta reversed ({round(live_delta, 2)}) — exit before SL!"
+                f"📉 Fresh 3m OI reversed & Delta dropped ({round(live_delta, 2)}) — exit before SL!"
             )
             closed = True
 
@@ -347,7 +365,7 @@ def main():
             sl_note = "Entry/Cost (Risk-Free!)" if new_level == 1 else f"{new_sl} (Profit Locked!)"
             send_tg(
                 f"🔥 TARGET {new_level} HIT — {cfg['name']} {side} (+{abs(pts)} pts)\n"
-                f"Spot: {round(spot, 2)} | Live OI & Greeks still strong!\n"
+                f"Spot: {round(spot, 2)} | Fresh 3m OI & Greeks still strong!\n"
                 f"🚀 Extended Target {new_level + 1}: {new_tgt}\n"
                 f"🛡️ Trailing SL moved to: {sl_note}"
             )
