@@ -24,9 +24,9 @@ INDICES = {
         "symbol": "Nifty 50",
         "token": "99926000",
         "step": 50,
-        "target": 110.0,
+        "target": 100.0,
         "sl": 45.0,
-        "trail_step": 75.0
+        "trail_step": 70.0
     },
     "SENSEX": {
         "name": "SENSEX",
@@ -35,9 +35,9 @@ INDICES = {
         "symbol": "SENSEX",
         "token": "99919000",
         "step": 100,
-        "target": 250.0,
+        "target": 240.0,
         "sl": 110.0,
-        "trail_step": 170.0
+        "trail_step": 160.0
     }
 }
 
@@ -102,7 +102,7 @@ def calc_greeks(spot, strike, t_years, iv, opt_type):
     gamma = pdf_d1 / (spot * iv * sqrt_t)
     return delta, gamma
 
-def get_candles(obj, exchange, token, interval, days_back=3):
+def get_candles(obj, exchange, token, interval, days_back=4):
     now = ist_now()
     from_dt = (now - datetime.timedelta(days=days_back)).strftime("%Y-%m-%d 09:15")
     to_dt = now.strftime("%Y-%m-%d %H:%M")
@@ -129,24 +129,9 @@ def calc_ema(closes, period):
         ema = price * k + ema * (1 - k)
     return ema
 
-def calc_intraday_vwap(candles_5m):
-    today_prefix = ist_now().strftime("%Y-%m-%d")
-    today_candles = [c for c in candles_5m if str(c[0]).startswith(today_prefix)]
-    if not today_candles:
-        today_candles = candles_5m[-10:]
-    cum_pv = 0.0
-    cum_vol = 0.0
-    for c in today_candles:
-        high, low, close = float(c[2]), float(c[3]), float(c[4])
-        vol = float(c[5]) if len(c) > 5 and float(c[5]) > 0 else 1.0
-        typical = (high + low + close) / 3.0
-        cum_pv += typical * vol
-        cum_vol += vol
-    return cum_pv / cum_vol if cum_vol > 0 else float(today_candles[-1][4])
-
-def calc_adx(candles, period=14):
+def calc_adx_di(candles, period=14):
     if len(candles) < period * 2:
-        return 0.0
+        return 0.0, 0.0, 0.0
     tr_list, plus_dm, minus_dm = [], [], []
     for i in range(1, len(candles)):
         h, l, c_prev = float(candles[i][2]), float(candles[i][3]), float(candles[i - 1][4])
@@ -162,6 +147,7 @@ def calc_adx(candles, period=14):
     p_di_sum = sum(plus_dm[:period])
     m_di_sum = sum(minus_dm[:period])
     dx_list = []
+    last_pdi, last_mdi = 0.0, 0.0
 
     for i in range(period, len(tr_list)):
         atr = atr - (atr / period) + tr_list[i]
@@ -171,16 +157,17 @@ def calc_adx(candles, period=14):
             continue
         p_di = 100.0 * (p_di_sum / atr)
         m_di = 100.0 * (m_di_sum / atr)
+        last_pdi, last_mdi = p_di, m_di
         denom = p_di + m_di
         dx = 100.0 * abs(p_di - m_di) / denom if denom > 0 else 0.0
         dx_list.append(dx)
 
     if len(dx_list) < period:
-        return dx_list[-1] if dx_list else 0.0
+        return (dx_list[-1] if dx_list else 0.0), last_pdi, last_mdi
     adx = sum(dx_list[:period]) / period
     for dx in dx_list[period:]:
         adx = ((adx * (period - 1)) + dx) / period
-    return adx
+    return adx, last_pdi, last_mdi
 
 def get_scrip_master():
     url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
@@ -203,36 +190,48 @@ def get_nearest_expiry(scrips, name):
         return None, None
     return sorted(expiries, key=lambda x: x[0])[0]
 
-def analyze_confluence(obj, scrips, key, cfg, vix, prev_oi_store):
+def analyze_index(obj, scrips, key, cfg, vix, prev_oi_store):
     res_ltp = obj.ltpData(cfg["exchange"], cfg["symbol"], cfg["token"])
     spot = float(res_ltp["data"]["ltp"])
     step = cfg["step"]
     atm = round(spot / step) * step
 
-    # Fetch 5-min & 15-min candles for Multi-Timeframe Price Action + Trend + ADX
-    c_5m = get_candles(obj, cfg["exchange"], cfg["token"], "FIVE_MINUTE", days_back=3)
-    c_15m = get_candles(obj, cfg["exchange"], cfg["token"], "FIFTEEN_MINUTE", days_back=5)
+    c_5m = get_candles(obj, cfg["exchange"], cfg["token"], "FIVE_MINUTE", days_back=4)
+    c_15m = get_candles(obj, cfg["exchange"], cfg["token"], "FIFTEEN_MINUTE", days_back=6)
 
-    if len(c_5m) < 20 or len(c_15m) < 20:
+    if len(c_5m) < 25 or len(c_15m) < 30:
         return {"spot": spot, "signal": None, "rev_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
 
+    # 15m Trend Stack (No VWAP Volume Bug on Index!)
     closes_15m = [float(x[4]) for x in c_15m]
     ema20_15m = calc_ema(closes_15m, 20)
-    vwap_5m = calc_intraday_vwap(c_5m)
-    adx_5m = calc_adx(c_5m, 14)
+    ema50_15m = calc_ema(closes_15m, 50) if len(closes_15m) >= 50 else ema20_15m
 
-    # Last completed 5m candle breakout check
+    # Today's Open Price
+    today_prefix = ist_now().strftime("%Y-%m-%d")
+    today_5m = [c for c in c_5m if str(c[0]).startswith(today_prefix)]
+    day_open = float(today_5m[0][1]) if today_5m else float(c_5m[-1][1])
+
+    # ADX + DI Spread Chop Filter on 5m
+    adx_5m, pdi_5m, mdi_5m = calc_adx_di(c_5m, 14)
+
+    # 20-Minute (4 completed candles) Range Breakout Check
+    recent_4 = c_5m[-6:-2]
+    box_high = max(float(c[2]) for c in recent_4)
+    box_low = min(float(c[3]) for c in recent_4)
+
     last_5m = c_5m[-2]
-    prev_5m = c_5m[-3]
     last_open, last_high, last_low, last_close = float(last_5m[1]), float(last_5m[2]), float(last_5m[3]), float(last_5m[4])
-    body_size = abs(last_close - last_open)
-    candle_range = max(last_high - last_low, 0.01)
-    strong_body = (body_size / candle_range) >= 0.55
+    body_pct = abs(last_close - last_open) / max(last_high - last_low, 0.01)
 
-    bull_pa = (spot > ema20_15m) and (spot > vwap_5m) and (last_close > last_open) and strong_body and (spot > float(prev_5m[2]))
-    bear_pa = (spot < ema20_15m) and (spot < vwap_5m) and (last_close < last_open) and strong_body and (spot < float(prev_5m[3]))
+    # Bullish & Bearish Trend + Breakout Confluence
+    bull_trend = (spot > ema20_15m) and (ema20_15m >= ema50_15m) and (spot > day_open)
+    bear_trend = (spot < ema20_15m) and (ema20_15m <= ema50_15m) and (spot < day_open)
 
-    # Option Chain & Greeks Layer
+    bull_break = bull_trend and (last_close > last_open) and (body_pct >= 0.45) and (spot > box_high) and (adx_5m >= 25.0) and ((pdi_5m - mdi_5m) >= 5.0)
+    bear_break = bear_trend and (last_close < last_open) and (body_pct >= 0.45) and (spot < box_low) and (adx_5m >= 25.0) and ((mdi_5m - pdi_5m) >= 5.0)
+
+    # Option Chain Fresh OI Flow & Greeks
     exp_dt, exp_str = get_nearest_expiry(scrips, key)
     if not exp_dt:
         return {"spot": spot, "signal": None, "rev_to": "NEUTRAL", "t_years": 0.01, "iv": 0.14}
@@ -257,7 +256,6 @@ def analyze_confluence(obj, scrips, key, cfg, vix, prev_oi_store):
     prev_map = prev_oi_store.setdefault(key, {})
     new_map = {}
     ce_tot, pe_tot, fresh_ce, fresh_pe = 0.0, 0.0, 0.0, 0.0
-    has_prev = False
 
     for item in fetched:
         tok = str(item.get("symbolToken"))
@@ -266,12 +264,7 @@ def analyze_confluence(obj, scrips, key, cfg, vix, prev_oi_store):
             continue
         oi = float(item.get("opnInterest", 0) or 0)
         new_map[tok] = oi
-        if tok in prev_map:
-            has_prev = True
-            diff = oi - float(prev_map[tok])
-        else:
-            diff = float(item.get("netChangeOpnInterest", 0) or 0)
-
+        diff = (oi - float(prev_map[tok])) if tok in prev_map else float(item.get("netChangeOpnInterest", 0) or 0)
         if info["type"] == "CE":
             ce_tot += oi
             fresh_ce += diff
@@ -290,11 +283,11 @@ def analyze_confluence(obj, scrips, key, cfg, vix, prev_oi_store):
     ce_delta = abs(calc_greeks(spot, atm, t_years, iv, "CE")[0])
     pe_delta = abs(calc_greeks(spot, atm, t_years, iv, "PE")[0])
 
-    # Reversal detection (Price crosses VWAP/EMA + OI flips)
+    # Early Reversal Detection
     rev_to = "NEUTRAL"
-    if spot < vwap_5m and spot < ema20_15m and bear_oi_pct > 0.5:
+    if spot < ema20_15m and mdi_5m > pdi_5m and bear_oi_pct > 0.3:
         rev_to = "PUT"
-    elif spot > vwap_5m and spot > ema20_15m and bull_oi_pct > 0.5:
+    elif spot > ema20_15m and pdi_5m > mdi_5m and bull_oi_pct > 0.3:
         rev_to = "CALL"
 
     signal = None
@@ -302,22 +295,22 @@ def analyze_confluence(obj, scrips, key, cfg, vix, prev_oi_store):
     strike_1 = atm
     strike_2 = atm
 
-    # 4-LAYER CONFLUENCE: 15m Trend + 5m VWAP/Breakout + ADX > 22 + Fresh OI Flow + Delta >= 0.50
-    if bull_pa and adx_5m >= 22.0 and bull_oi_pct >= 0.8 and ce_delta >= 0.50:
+    # Strict Final Trigger: Trend Stack + Breakout + Chop Filter (ADX>=25, DI Spread>=5) + OI Confirmation + Delta>=0.48
+    if bull_break and bull_oi_pct >= 0.4 and ce_delta >= 0.48:
         signal = "CALL"
         strike_1 = atm
         strike_2 = atm - step
         reason = (
-            f"4-Layer Confluence: Above 15m EMA20 & VWAP | ADX {round(adx_5m, 1)} | "
-            f"Fresh Bullish OI (+{round(bull_oi_pct, 2)}%) | Delta {round(ce_delta, 2)}"
+            f"Trend Breakout: >15m EMA20/50 & Day Open | ADX {round(adx_5m, 1)} (+DI>{round(pdi_5m, 0)}/-DI {round(mdi_5m, 0)}) | "
+            f"Bullish OI (+{round(bull_oi_pct, 2)}%) | Delta {round(ce_delta, 2)}"
         )
-    elif bear_pa and adx_5m >= 22.0 and bear_oi_pct >= 0.8 and pe_delta >= 0.50:
+    elif bear_break and bear_oi_pct >= 0.4 and pe_delta >= 0.48:
         signal = "PUT"
         strike_1 = atm
         strike_2 = atm + step
         reason = (
-            f"4-Layer Confluence: Below 15m EMA20 & VWAP | ADX {round(adx_5m, 1)} | "
-            f"Fresh Bearish OI (+{round(bear_oi_pct, 2)}%) | Delta {round(pe_delta, 2)}"
+            f"Trend Breakdown: <15m EMA20/50 & Day Open | ADX {round(adx_5m, 1)} (-DI>{round(mdi_5m, 0)}/+DI {round(pdi_5m, 0)}) | "
+            f"Bearish OI (+{round(bear_oi_pct, 2)}%) | Delta {round(pe_delta, 2)}"
         )
 
     return {
@@ -336,7 +329,7 @@ def main():
     mins = now.hour * 60 + now.minute
 
     if mins < (9 * 60 + 20) or mins > (15 * 60 + 20):
-        print("Outside active trading window:", now)
+        print("Outside active window:", now)
         return
 
     state = load_state()
@@ -357,11 +350,11 @@ def main():
 
     results = {}
     for key, cfg in INDICES.items():
-        results[key] = analyze_confluence(obj, scrips, key, cfg, vix, prev_oi_store)
+        results[key] = analyze_index(obj, scrips, key, cfg, vix, prev_oi_store)
 
     if not state.get("live_sent"):
         send_tg(
-            f"🟢 4-LAYER CONFLUENCE BOT LIVE | "
+            f"🟢 PRO TREND-BREAKOUT BOT LIVE | "
             f"NIFTY: {round(results['NIFTY']['spot'], 2)} | "
             f"SENSEX: {round(results['SENSEX']['spot'], 2)}"
         )
@@ -391,7 +384,7 @@ def main():
             send_tg(f"{label} — {cfg['name']} {side}\nStrike: {tr['strike']} | Spot: {round(spot, 2)} ({'+' if pts >= 0 else ''}{pts} pts)")
             closed = True
         elif res["rev_to"] != "NEUTRAL" and res["rev_to"] != side and live_delta < 0.42:
-            send_tg(f"⚠️ STRUCTURE REVERSAL EXIT — {cfg['name']} {side}\nStrike: {tr['strike']} | Spot: {round(spot, 2)} ({'+' if pts >= 0 else ''}{pts} pts)\nVWAP/EMA & OI flipped — safe exit!")
+            send_tg(f"⚠️ TREND REVERSAL EXIT — {cfg['name']} {side}\nStrike: {tr['strike']} | Spot: {round(spot, 2)} ({'+' if pts >= 0 else ''}{pts} pts)\n15m EMA20, DI & OI flipped — safe exit!")
             closed = True
         elif (side == "CALL" and spot >= tgt) or (side == "PUT" and spot <= tgt):
             new_level = level + 1
@@ -413,7 +406,8 @@ def main():
         if closed:
             del active[key]
 
-    if mins >= (15 * 60 + 0):
+    # Stop new entries after 2:30 PM to avoid late-day trap
+    if mins >= (14 * 60 + 30):
         save_state(state)
         return
 
