@@ -1,7 +1,7 @@
 {
   "date": "2026-12-22",
   "live_sent": true,
-  "last_run_ts": 1797922938.456218,
+  "last_run_ts": 1797923063.2171967,
   "active_trades": {
     "NIFTY": {
       "side": "PUT",
@@ -17,9 +17,9 @@
       "strike": "82600 PE",
       "strike_num": 82600,
       "entry_spot": 82555.48,
-      "target_spot": 82315.5,
-      "sl_spot": 82665.5,
-      "trail_level": 0
+      "target_spot": 82140.8,
+      "sl_spot": 82555.5,
+      "trail_level": 1
     }
   },
   "prev_oi": {
