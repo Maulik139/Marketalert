@@ -56,12 +56,20 @@ def save_state(state):
         json.dump(state, f, indent=2)
 
 def login_angel():
-    obj = SmartConnect(api_key=API_KEY)
-    totp = pyotp.TOTP(TOTP_SECRET).now()
-    session = obj.generateSession(CLIENT_ID, PIN, totp)
-    if not session or not session.get("status"):
-        raise RuntimeError(f"Angel Login Failed: {session}")
-    return obj
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            obj = SmartConnect(api_key=API_KEY, timeout=25)
+            totp = pyotp.TOTP(TOTP_SECRET).now()
+            session = obj.generateSession(CLIENT_ID, PIN, totp)
+            if session and session.get("status"):
+                return obj
+            last_err = session
+        except Exception as e:
+            last_err = e
+            print(f"Angel Login attempt {attempt} failed: {e}")
+            time.sleep(3)
+    raise RuntimeError(f"Angel Login Failed after 3 retries: {last_err}")
 
 def get_scrip_master():
     url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
