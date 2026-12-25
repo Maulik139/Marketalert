@@ -1,18 +1,20 @@
-name: Market Scanner
+name: MCX CRUDEOILM Alert Bot
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: '*/3 3-10 * * 1-5'
+    # Monday to Friday, 12:00 UTC (5:30 PM IST) to 16:30 UTC (10:00 PM IST)
+    - cron: '*/5 12-16 * * 1-5'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  scan:
+  run-scanner:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout repo
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -22,9 +24,10 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install smartapi-python pyotp requests logzero websocket-client
+          pip install --upgrade pip
+          pip install requests pyotp smartapi-python
 
-      - name: Run market scanner
+      - name: Run CRUDEOILM Scanner
         env:
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
           ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
@@ -34,9 +37,11 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python scanner.py
 
-      - name: Save bot state
+      - name: Save Bot State
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add bot_state.json || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update state" && git push)
+          if [ -f crude_bot_state.json ]; then
+            git config --global user.name "github-actions[bot]"
+            git config --global user.email "github-actions[bot]@users.noreply.github.com"
+            git add crude_bot_state.json
+            git diff --quiet && git diff --staged --quiet || (git commit -m "Update crude bot state" && git push)
+          fi
